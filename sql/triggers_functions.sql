@@ -95,6 +95,51 @@ EXECUTE FUNCTION fsi.check_observation_quality();
 
 # 3. Триггер аудита для таблиц коммерческой тайны
 
+-- 1. Создание таблицы аудита (инструмент внутренних пользователей)
+CREATE TABLE IF NOT EXISTS fsi.audit_log (
+    log_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    table_name VARCHAR(64) NOT NULL,
+    operation VARCHAR(10) NOT NULL, -- INSERT, UPDATE, DELETE
+    performed_by VARCHAR(64) DEFAULT CURRENT_USER,
+    performed_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+    old_data JSONB,
+    new_data JSONB
+);
+
+-- 2. Универсальная функция аудита
+CREATE OR REPLACE FUNCTION fsi.log_audit_changes()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        INSERT INTO fsi.audit_log (table_name, operation, new_data)
+        VALUES (TG_TABLE_NAME, TG_OP, row_to_json(NEW)::jsonb);
+        RETURN NEW;
+        
+    ELSIF TG_OP = 'UPDATE' THEN
+        INSERT INTO fsi.audit_log (table_name, operation, old_data, new_data)
+        VALUES (TG_TABLE_NAME, TG_OP, row_to_json(OLD)::jsonb, row_to_json(NEW)::jsonb);
+        RETURN NEW;
+        
+    ELSIF TG_OP = 'DELETE' THEN
+        INSERT INTO fsi.audit_log (table_name, operation, old_data)
+        VALUES (TG_TABLE_NAME, TG_OP, row_to_json(OLD)::jsonb);
+        RETURN OLD;
+    END IF;
+    
+    RETURN NULL;
+END;
+$$;
+
+-- 3. Привязка триггера к таблице dataset_meta
+CREATE TRIGGER trg_audit_dataset_meta
+AFTER INSERT OR UPDATE OR DELETE ON fsi.dataset_meta
+FOR EACH ROW
+EXECUTE FUNCTION fsi.log_audit_changes();
+
+--Обоснование: Реализует принцип non-repudiation (неотказуемости), требуемый для коммерческой тайны. Любое изменение метаданных выгрузки (кто, когда, что было до и после) фиксируется в формате JSONB, что позволяет гибко анализировать изменения без изменения схемы таблицы audit_log. Согласно матрице, fsi_loader может читать только свои записи, а fsi_dba управляет таблицей.
+
 
 
 
